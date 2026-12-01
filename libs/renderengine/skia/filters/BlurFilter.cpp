@@ -495,13 +495,13 @@ static GlassLens glassLens(const SkRRect& region, int32_t material, bool liquidG
     const float minDim = std::min(rect.width(), rect.height());
     if (minDim < 2.0f) return lens;
 
-    // QWEA0/Liquid-Glass-Android adaptive lens scaling (keep linear cap on small bubbles like
-    // the back gesture ball and PIN keys so their refraction ring stays crisp and visible).
-    const float bevelWidth = std::max(tune("bevel", 48.0f), 2.0f);
-    const float refractionHeight = std::max(tune("refract", 160.0f), 0.0f) * refractionScale();
-    const float refractCap = 0.7f * minDim;
+    // QWEA0/Liquid-Glass-Android adaptive lens scaling: cap inward refraction strictly below
+    // a quarter of minDim so opposing bevels never cross the center or clamp into edge stripes.
+    const float bevelWidth = std::max(tune("bevel", 40.0f), 2.0f);
+    const float refractionHeight = std::max(tune("refract", 36.0f), 0.0f) * refractionScale();
+    const float refractCap = 0.22f * minDim;
 
-    lens.bevel = std::max(std::min(bevelWidth, minDim * 0.35f), 2.0f);
+    lens.bevel = std::max(std::min(bevelWidth, minDim * 0.30f), 2.0f);
     lens.refract = std::min(refractionHeight, refractCap);
     lens.falloff = std::max(tune("falloff", 2.0f), 0.0f);
     lens.refractDir = tune("refract_dir", -1.0f) >= 0.0f ? 1.0f : -1.0f;
