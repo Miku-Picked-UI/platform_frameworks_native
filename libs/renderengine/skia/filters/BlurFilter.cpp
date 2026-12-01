@@ -468,17 +468,6 @@ static float refractionScale() {
     return std::max(tune("lens", amount / 60.0f), 0.0f);
 }
 
-// One dp in pixels, for adaptive lens scaling.
-static float densityScale() {
-    static const float scale = [] {
-        char value[PROP_VALUE_MAX] = {};
-        const int density =
-                __system_property_get("ro.sf.lcd_density", value) > 0 ? std::atoi(value) : 0;
-        return density > 0 ? density / 160.0f : 3.0f;
-    }();
-    return scale;
-}
-
 // In the iOS style, the dock's material (11) is glass like iPadOS's dock and Search field, and
 // so is every other rounded slab outside COS's own materials. ColorOS's glass is frosted only.
 static bool iosGlass(const SkRRect& region, int32_t material, bool liquidGlass) {
@@ -506,20 +495,19 @@ static GlassLens glassLens(const SkRRect& region, int32_t material, bool liquidG
     const float minDim = std::min(rect.width(), rect.height());
     if (minDim < 2.0f) return lens;
 
-    // QWEA0/Liquid-Glass-Android adaptive lens scaling (ADAPTIVE_REF_DP = 110,
-    // ADAPTIVE_BEVEL_RATIO = 0.3, ADAPTIVE_REFRACT_RATIO = 0.7, ADAPTIVE_RIM_RATIO = 0.05).
-    const float refPx = 110.0f * densityScale();
+    // QWEA0/Liquid-Glass-Android adaptive lens scaling (keep linear cap on small bubbles like
+    // the back gesture ball and PIN keys so their refraction ring stays crisp and visible).
     const float bevelWidth = std::max(tune("bevel", 48.0f), 2.0f);
     const float refractionHeight = std::max(tune("refract", 160.0f), 0.0f) * refractionScale();
-    const float refractCap = 0.7f * minDim * std::min(1.0f, minDim / refPx);
+    const float refractCap = 0.7f * minDim;
 
-    lens.bevel = std::max(std::min(bevelWidth, minDim * 0.3f), 2.0f);
+    lens.bevel = std::max(std::min(bevelWidth, minDim * 0.35f), 2.0f);
     lens.refract = std::min(refractionHeight, refractCap);
     lens.falloff = std::max(tune("falloff", 2.0f), 0.0f);
     lens.refractDir = tune("refract_dir", -1.0f) >= 0.0f ? 1.0f : -1.0f;
-    lens.dispersion = std::clamp(tune("dispersion", 0.10f), 0.0f, 0.9f);
-    lens.rimBandMax = std::max(std::min(tune("rim_band", 6.0f), minDim * 0.05f), 2.0f);
-    lens.specStrength = std::max(tune("spec", 1.0f), 0.0f);
+    lens.dispersion = std::clamp(tune("dispersion", 0.12f), 0.0f, 0.9f);
+    lens.rimBandMax = std::max(std::min(tune("rim_band", 6.0f), minDim * 0.08f), 2.0f);
+    lens.specStrength = std::max(tune("spec", 1.15f), 0.0f);
     lens.lightX = tune("light_x", 0.866f);
     lens.lightY = tune("light_y", 0.5f);
     return lens;
@@ -778,7 +766,7 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
         glass.uniform("adaptiveTint") = slab ? tune("adaptive_tint", 1.0f) : 0.0f;
         glass.uniform("gain") = slab ? tune("slab_gain", 1.0f) : tune("window_gain", 1.04f);
         glass.uniform("lift") = slab ? tune("slab_lift", 0.0f) : tune("window_lift", 0.02f);
-        glass.uniform("edgeClear") = tune("edge_clear", 0.0f);
+        glass.uniform("edgeClear") = tune("edge_clear", 0.35f);
         paint.setShader(glass.makeShader());
         if (slab) {
             paint.setAntiAlias(true);
