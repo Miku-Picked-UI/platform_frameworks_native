@@ -54,80 +54,129 @@ const SkString kEffectSource_BlurFilter_MixEffect(R"(
     }
 )");
 
-// Glass slab rim: flat across the middle, rolling off along a squircle h(x) = (1 - (1 - x)^4)^(1/4),
-// x being the depth into the rim. Snell's law bends the view outwards along it.
-// lens: x = rim depth, y = shift at the very edge, z = refractive index, w = the largest
-// tan(incident - refracted), which scales the shift to y. lensHeight: rim height / rim depth.
-// lensRim: x = width, y = strength of the light caught along the rim (dock material only).
-#define LENS_SKSL                                                                   \
-    "uniform float4 lens;\n"                                                       \
-    "uniform float lensHeight;\n"                                                  \
-    "uniform float2 lensRim;\n"                                                   \
-    "float2 lensNormal(float2 rel, float2 h, float r) {\n"                         \
-    "    float2 q = abs(rel) - (h - r);\n"                                         \
-    "    float2 n = (q.x > 0.0 && q.y > 0.0) ? normalize(q)\n"                     \
-    "             : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"          \
-    "    return n * float2(rel.x < 0.0 ? -1.0 : 1.0, rel.y < 0.0 ? -1.0 : 1.0);\n" \
-    "}\n"                                                                          \
-    "float lensShift(float depth) {\n"                                             \
-    "    float k = 1.0 - clamp(depth / lens.x, 0.0, 1.0);\n"                       \
-    "    if (k <= 0.0 || lens.y <= 0.0) return 0.0;\n"                             \
-    "    float k3 = k * k * k;\n"                                                  \
-    "    float slope = lensHeight * k3 / pow(max(1.0 - k3 * k, 1e-4), 0.75);\n"    \
-    "    float incident = atan(slope);\n"                                          \
-    "    float refracted = asin(sin(incident) / lens.z);\n"                        \
-    "    return lens.y * tan(incident - refracted) / lens.w;\n"                    \
+// QWEA0/Liquid-Glass-Android (v2.0) SDF lens model: per-corner rounded-rect SDF, numerical
+// gradient outward normal, inverse-power gravitational-lens falloff, inward refraction with
+// per-channel chromatic dispersion, and normal-lit two-lobe specular rim + facing glow.
+// lens: x = bevel (px), y = refractPx, z = falloff (>0 inverse-power, 0 square), w = refractDir (-1 inward).
+// lensExtra: x = dispersion (0..1), y = rimBandMax (px), z = specStrength, w = reserved.
+#define LENS_SKSL                                                                               \
+    "uniform float4 lens;\n"                                                                    \
+    "uniform float4 lensExtra;\n"                                                               \
+    "uniform float2 lightDir;\n"                                                                \
+    "uniform float4 radii;\n"                                                                   \
+    "float sdRoundedBox4(float2 p, float2 b, float4 r) {\n"                                     \
+    "    float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);\n"     \
+    "    float2 q = abs(p) - b + rx;\n"                                                         \
+    "    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rx;\n"                  \
+    "}\n"                                                                                       \
+    "float2 lensNormal(float2 p, float2 b, float4 r) {\n"                                       \
+    "    float2 n = float2(\n"                                                                  \
+    "        sdRoundedBox4(p + float2(1.0, 0.0), b, r) - sdRoundedBox4(p - float2(1.0, 0.0), b, r),\n" \
+    "        sdRoundedBox4(p + float2(0.0, 1.0), b, r) - sdRoundedBox4(p - float2(0.0, 1.0), b, r)\n"  \
+    "    );\n"                                                                                  \
+    "    float nLen = length(n);\n"                                                             \
+    "    return (nLen > 0.0001) ? (n / nLen) : float2(0.0, -1.0);\n"                            \
+    "}\n"                                                                                       \
+    "float lensSlope(float depth, float bevel, float falloff) {\n"                              \
+    "    float t = clamp(depth / max(bevel, 1.0), 0.0, 1.0);\n"                                 \
+    "    if (falloff > 0.001) {\n"                                                              \
+    "        float gB = pow(5.0, -falloff);\n"                                                  \
+    "        return (pow(1.0 + 4.0 * t, -falloff) - gB) / (1.0 - gB);\n"                        \
+    "    }\n"                                                                                   \
+    "    float edge = 1.0 - t;\n"                                                               \
+    "    return edge * edge;\n"                                                                 \
+    "}\n"                                                                                       \
+    "float lensSpecular(float d, float2 n, float bevel, float rimBandMax,\n"                    \
+    "                   float2 lDir, float specStrength) {\n"                                   \
+    "    if (specStrength <= 0.001) return 0.0;\n"                                              \
+    "    float facing = dot(n, -lDir);\n"                                                       \
+    "    float lobeF = facing > 0.0 ? pow(facing, 4.5) : 0.0;\n"                                \
+    "    float lobeB = facing < 0.0 ? pow(-facing, 4.5) : 0.0;\n"                               \
+    "    float bandW = clamp(bevel * 0.3, 2.0, rimBandMax);\n"                                  \
+    "    float glowIn = clamp((-d - 1.0) / 2.0, 0.0, 1.0);\n"                                   \
+    "    float gBase = clamp(1.0 - (-d - 3.0) / bandW, 0.0, 1.0);\n"                            \
+    "    float glow = glowIn * (gBase > 0.0 ? pow(gBase, 1.5) : 0.0);\n"                        \
+    "    float hair = clamp(1.0 - abs(d + 1.0) / 2.0, 0.0, 1.0);\n"                             \
+    "    return (hair * 0.70 * (lobeF + lobeB) + glow * 0.10 * lobeF) * specStrength;\n"        \
     "}\n"
 
-// PenguinOS Liquid Glass: the rim refracts, the colours behind are lifted and the rim catches light
+// QWEA0/Liquid-Glass-Android single-pass lens shader for SurfaceFlinger blur regions.
 const SkString kEffectSource_LiquidGlassEffect(LENS_SKSL R"(
     uniform shader blurredInput;
     uniform shader originalInput;
     uniform float clarity;
     uniform float4 bounds;
-    uniform float radius;
-    uniform float band;
-    uniform float rim;
     uniform float saturation;
+    uniform float adaptiveTint;
     uniform float gain;
     uniform float lift;
     uniform float edgeClear;
 
-    float roundRect(float2 p, float2 c, float2 h, float r) {
-        float2 q = abs(p - c) - (h - r);
-        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-    }
-
     half4 main(float2 xy) {
         float2 c = (bounds.xy + bounds.zw) * 0.5;
         float2 h = (bounds.zw - bounds.xy) * 0.5;
-        float r = min(radius, min(h.x, h.y));
-        float d = roundRect(xy, c, h, r);
-        // The outward normal straight from the distance field's own terms, rather than by four
-        // more evaluations of it per pixel.
-        float2 n = lensNormal(xy - c, h, r);
+        float2 p = xy - c;
+        float d = sdRoundedBox4(p, h, radii);
+        float2 n = lensNormal(p, h, radii);
 
-        // 0 across the flat middle, 1 at the very edge.
-        float t = clamp(1.0 + d / band, 0.0, 1.0);
-        float2 src = xy + n * lensShift(-d);
-        // Frosted across the middle so what sits on the glass stays legible, clearer towards the
-        // rim, where the bent picture of what's behind shows through.
-        float clear = clarity + (1.0 - clarity) * edgeClear * t * t;
-        half3 rgb = blurredInput.eval(src).rgb;
-        // Most of a slab is its flat middle, where nothing of the sharp backdrop shows.
-        if (clear > 0.002) {
-            rgb = mix(rgb, originalInput.eval(src).rgb, half(clear));
+        float slope = lensSlope(-d, lens.x, lens.z);
+        float2 offset = n * (lens.w * slope * lens.y);
+        float disp = lensExtra.x;
+
+        float2 cR = xy + offset * (1.0 - disp * slope);
+        float2 cG = xy + offset;
+        float2 cB = xy + offset * (1.0 + disp * slope);
+        if (lens.w < 0.0 && h.x > 1.0 && h.y > 1.0) {
+            float2 lo = bounds.xy + float2(1.0);
+            float2 hi = bounds.zw - float2(1.0);
+            cR = clamp(cR, lo, hi);
+            cG = clamp(cG, lo, hi);
+            cB = clamp(cB, lo, hi);
         }
 
-        half l = dot(rgb, half3(0.2126, 0.7152, 0.0722));
-        rgb = mix(half3(l), rgb, half(saturation));
-        rgb = rgb * half(gain) + half(lift);
+        half3 rgb;
+        if (disp > 0.001 && slope > 0.001) {
+            rgb = half3(
+                blurredInput.eval(cR).r,
+                blurredInput.eval(cG).g,
+                blurredInput.eval(cB).b
+            );
+        } else {
+            rgb = blurredInput.eval(cG).rgb;
+        }
 
-        float facing = dot(n, normalize(float2(-0.6, -1.0)));
-        float edge = pow(t, 6.0);
-        rgb += half(rim * edge * (0.55 + 0.45 * facing));
-        rgb += half(rim * 0.35 * edge * max(-facing, 0.0));
-        return half4(clamp(rgb, 0.0, 1.0), 1.0);
+        float clear = clarity + (1.0 - clarity) * edgeClear * slope;
+        if (clear > 0.002) {
+            half3 orig = (disp > 0.001 && slope > 0.001)
+                ? half3(originalInput.eval(cR).r, originalInput.eval(cG).g, originalInput.eval(cB).b)
+                : originalInput.eval(cG).rgb;
+            rgb = mix(rgb, orig, half(clear));
+        }
+
+        // Nonlinear vibrancy saturation curve (QWEA0/Liquid-Glass-Android).
+        float3 col = float3(rgb);
+        float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+        if (saturation <= 1.0) {
+            col = mix(float3(lum), col, saturation);
+        } else {
+            float satNow = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+            float room = 1.0 - smoothstep(0.2, 0.85, satNow);
+            float hl = 1.0 - smoothstep(0.75, 0.98, lum);
+            float amount = 1.0 + (saturation - 1.0) * mix(0.3, 1.0, room * hl);
+            col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));
+        }
+
+        // Per-pixel adaptive luminance tint (Regular material).
+        if (adaptiveTint > 0.001) {
+            float lumT = dot(col, float3(0.2126, 0.7152, 0.0722));
+            float e = smoothstep(0.35, 0.75, lumT);
+            col = mix(col, float3(1.0 - e), (0.14 + 0.08 * e) * adaptiveTint);
+        }
+        col = col * gain + lift;
+
+        // Normal-lit two-lobe specular hairline + facing-side inner glow.
+        col += float3(lensSpecular(d, n, lens.x, lensExtra.y, lightDir, lensExtra.z));
+        return half4(half3(clamp(col, float3(0.0), float3(1.0))), 1.0);
     }
 )");
 
@@ -260,15 +309,34 @@ const SkString kEffectSource_CosGlassEffect(LENS_SKSL R"(
         float2 halfSize = (bounds.zw - bounds.xy) * 0.5;
         float2 pos = xy - (bounds.xy + halfSize);
         float corner = min(radius, min(halfSize.x, halfSize.y));
-        float d = rbox(pos, halfSize, corner);
-        float2 src = xy;
-        float2 n = float2(0.0);
-        // The dock's material, in the iOS style, refracts what lies beyond its rim.
-        if (lens.y > 0.0 || lensRim.y > 0.0) {
-            n = lensNormal(pos, halfSize, corner);
-            src += n * lensShift(-d);
+        float d = sdRoundedBox4(pos, halfSize, radii);
+        float2 n = float2(0.0, -1.0);
+        half4 col;
+        // The dock's material, in the iOS style, uses the QWEA0 Liquid Glass SDF lens.
+        if (lens.y > 0.0 || lensExtra.z > 0.0) {
+            n = lensNormal(pos, halfSize, radii);
+            float slope = lensSlope(-d, lens.x, lens.z);
+            float2 offset = n * (lens.w * slope * lens.y);
+            float disp = lensExtra.x;
+            float2 cR = xy + offset * (1.0 - disp * slope);
+            float2 cG = xy + offset;
+            float2 cB = xy + offset * (1.0 + disp * slope);
+            if (lens.w < 0.0 && halfSize.x > 1.0 && halfSize.y > 1.0) {
+                float2 lo = bounds.xy + float2(1.0);
+                float2 hi = bounds.zw - float2(1.0);
+                cR = clamp(cR, lo, hi);
+                cG = clamp(cG, lo, hi);
+                cB = clamp(cB, lo, hi);
+            }
+            if (disp > 0.001 && slope > 0.001) {
+                col = half4(blurredInput.eval(cR).r, blurredInput.eval(cG).g,
+                            blurredInput.eval(cB).b, 1.0);
+            } else {
+                col = blurredInput.eval(cG);
+            }
+        } else {
+            col = blurredInput.eval(xy);
         }
-        half4 col = blurredInput.eval(src);
         half3 rgb = layer(col.rgb, modes.x, color0);
         rgb = layer(rgb, modes.y, color1);
         rgb = layer(rgb, modes.z, color2);
@@ -280,13 +348,8 @@ const SkString kEffectSource_CosGlassEffect(LENS_SKSL R"(
             rgb = innerGlow(xy, pos, halfSize, corner, d, rgb);
             rgb = rimLight(pos, halfSize, d, rgb, col.rgb);
         }
-        if (lensRim.y > 0.0) {
-            // Light from the top left catches the rim where it faces it and bounces faintly off
-            // the far side; the edges turned across it stay dim.
-            float e = 1.0 - smoothstep(0.0, lensRim.x, -d);
-            float facing = dot(n, float2(-0.5145, -0.8575));
-            float spec = pow(max(facing, 0.0), 2.0) + 0.45 * pow(max(-facing, 0.0), 2.0);
-            rgb = saturate(rgb + half(lensRim.y * e * (0.15 + 0.85 * spec)));
+        if (lensExtra.z > 0.0) {
+            rgb = saturate(rgb + half(lensSpecular(d, n, lens.x, lensExtra.y, lightDir, lensExtra.z)));
         }
         return half4(rgb, 1.0);
     }
@@ -383,28 +446,29 @@ void BlurFilter::setDisplay(const std::string& namePlusId) {
     mLiquidGlass = mLiquidGlassEffect != nullptr && liquidGlassEnabledFor(namePlusId);
 }
 
-// The rim lens of a glass slab (see LENS_SKSL), in the region's own coordinates. A zero shift
-// leaves what's behind the glass where it is.
+// QWEA0/Liquid-Glass-Android lens parameters (see LENS_SKSL), in the region's own coordinates.
 struct GlassLens {
-    float depth = 1.0f;
-    float shift = 0.0f;
-    float ior = 1.5f;
-    float scale = 1.0f;
-    float height = 1.0f;
-    float rimWidth = 0.0f;
-    float rimStrength = 0.0f;
+    float bevel = 2.0f;
+    float refract = 0.0f;
+    float falloff = 2.0f;
+    float refractDir = -1.0f;
+    float dispersion = 0.0f;
+    float rimBandMax = 6.0f;
+    float specStrength = 0.0f;
+    float lightX = 0.866f;
+    float lightY = 0.5f;
+    SkV4 radii = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
-// How far glass rims refract, from Penguin Laboratory's Refraction slider: 0-100% of the
-// strongest bend, 60% by default. debug.lg.sf.lens overrides it while tuning.
-static float refractionStrength() {
+// Refraction scale from Penguin Laboratory's Refraction slider: 0-100%, 60% = 1.0x QWEA0 default.
+static float refractionScale() {
     static CachedProperty percent("persist.sys.penguin.liquid_glass_refraction");
     const std::string& value = percent.get();
     const int amount = std::clamp(value.empty() ? 60 : std::atoi(value.c_str()), 0, 100);
-    return std::max(tune("lens", amount * 0.015f), 0.0f);
+    return std::max(tune("lens", amount / 60.0f), 0.0f);
 }
 
-// One dp in pixels, for the rim's width.
+// One dp in pixels, for adaptive lens scaling.
 static float densityScale() {
     static const float scale = [] {
         char value[PROP_VALUE_MAX] = {};
@@ -422,35 +486,55 @@ static bool iosGlass(const SkRRect& region, int32_t material, bool liquidGlass) 
     return material == 11 || material == 0;
 }
 
+static SkV4 regionRadii(const SkRRect& region) {
+    const SkRect& rect = region.rect();
+    const float maxR = std::min(rect.width(), rect.height()) * 0.5f;
+    if (region.isRect() || maxR <= 0.0f) return {0.0f, 0.0f, 0.0f, 0.0f};
+    return {
+        std::min(region.radii(SkRRect::kUpperLeft_Corner).fX, maxR),
+        std::min(region.radii(SkRRect::kUpperRight_Corner).fX, maxR),
+        std::min(region.radii(SkRRect::kLowerRight_Corner).fX, maxR),
+        std::min(region.radii(SkRRect::kLowerLeft_Corner).fX, maxR),
+    };
+}
+
 static GlassLens glassLens(const SkRRect& region, int32_t material, bool liquidGlass) {
     GlassLens lens;
+    lens.radii = regionRadii(region);
     if (!iosGlass(region, material, liquidGlass)) return lens;
     const SkRect& rect = region.rect();
-    const float corner = region.radii(SkRRect::kUpperLeft_Corner).fX;
-    const float half = std::min(rect.width(), rect.height()) * 0.5f;
-    if (half < 1.0f) return lens;
-    // The rim curves away over the corner's depth, never past the middle of the slab.
-    lens.depth = std::clamp(corner * tune("lens_band", 1.0f), std::min(6.0f, half), half);
-    lens.shift = lens.depth * refractionStrength();
-    lens.ior = std::max(tune("lens_ior", 1.5f), 1.01f);
-    lens.height = std::max(tune("lens_height", 1.0f), 0.01f);
-    // At the very edge the surface stands upright: tan(90deg - critical angle).
-    lens.scale = std::tan(static_cast<float>(M_PI_2) - std::asin(1.0f / lens.ior));
-    if (material == 11) {
-        lens.rimWidth = tune("lens_rim_dp", 1.5f) * densityScale();
-        lens.rimStrength = std::max(tune("lens_rim", 0.35f), 0.0f);
-    }
+    const float minDim = std::min(rect.width(), rect.height());
+    if (minDim < 2.0f) return lens;
+
+    // QWEA0/Liquid-Glass-Android adaptive lens scaling (ADAPTIVE_REF_DP = 110,
+    // ADAPTIVE_BEVEL_RATIO = 0.3, ADAPTIVE_REFRACT_RATIO = 0.7, ADAPTIVE_RIM_RATIO = 0.05).
+    const float refPx = 110.0f * densityScale();
+    const float bevelWidth = std::max(tune("bevel", 48.0f), 2.0f);
+    const float refractionHeight = std::max(tune("refract", 160.0f), 0.0f) * refractionScale();
+    const float refractCap = 0.7f * minDim * std::min(1.0f, minDim / refPx);
+
+    lens.bevel = std::max(std::min(bevelWidth, minDim * 0.3f), 2.0f);
+    lens.refract = std::min(refractionHeight, refractCap);
+    lens.falloff = std::max(tune("falloff", 2.0f), 0.0f);
+    lens.refractDir = tune("refract_dir", -1.0f) >= 0.0f ? 1.0f : -1.0f;
+    lens.dispersion = std::clamp(tune("dispersion", 0.10f), 0.0f, 0.9f);
+    lens.rimBandMax = std::max(std::min(tune("rim_band", 6.0f), minDim * 0.05f), 2.0f);
+    lens.specStrength = std::max(tune("spec", 1.0f), 0.0f);
+    lens.lightX = tune("light_x", 0.866f);
+    lens.lightY = tune("light_y", 0.5f);
     return lens;
 }
 
 static void setLensUniforms(SkRuntimeShaderBuilder& builder, const GlassLens& lens) {
-    builder.uniform("lens") = SkV4{lens.depth, lens.shift, lens.ior, lens.scale};
-    builder.uniform("lensHeight") = lens.height;
-    builder.uniform("lensRim") = SkV2{std::max(lens.rimWidth, 0.5f), lens.rimStrength};
+    builder.uniform("lens") = SkV4{lens.bevel, lens.refract, lens.falloff, lens.refractDir};
+    builder.uniform("lensExtra") = SkV4{lens.dispersion, lens.rimBandMax, lens.specStrength, 0.0f};
+    builder.uniform("lightDir") = SkV2{lens.lightX, lens.lightY};
+    builder.uniform("radii") = lens.radii;
 }
 
 float BlurFilter::lensReach(const SkRRect& region, int32_t material) const {
-    return glassLens(region, material, mLiquidGlass).shift;
+    const GlassLens lens = glassLens(region, material, mLiquidGlass);
+    return lens.refractDir > 0.0f ? lens.refract : 0.0f;
 }
 
 struct CosGlassLayers {
@@ -674,11 +758,6 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
     if (mLiquidGlass && material >= 0 && (!effectRegion.isRect() || blurRadius >= mMaxCrossFadeRadius)) {
         const bool slab = !effectRegion.isRect();
         const SkRect& rect = effectRegion.rect();
-        const float radius = slab ? effectRegion.radii(SkRRect::kUpperLeft_Corner).fX : 0.0f;
-        const float shortSide = std::min(rect.width(), rect.height());
-        // The curved rim is as deep as the corner, but never past the middle of the glass.
-        const float band =
-                slab ? std::clamp(radius * tune("band", 0.6f), 6.0f, shortSide * 0.5f) : 1.0f;
         SkRuntimeShaderBuilder glass(mLiquidGlassEffect);
         glass.child("blurredInput") = blurShader;
         SkMatrix inputMatrix;
@@ -692,15 +771,14 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
                         : blurShader;
         glass.uniform("clarity") = tune("clarity", 0.0f);
         glass.uniform("bounds") = SkV4{rect.fLeft, rect.fTop, rect.fRight, rect.fBottom};
-        glass.uniform("radius") = radius;
-        glass.uniform("band") = band;
         setLensUniforms(glass, glassLens(effectRegion, material, mLiquidGlass));
-        glass.uniform("rim") = slab ? tune("rim", 0.0f) : 0.0f;
-        // A whole window's backdrop, such as the shade's, gets iOS's vivid blur.
-        glass.uniform("saturation") = slab ? tune("slab_sat", 1.1f) : tune("window_sat", 0.5f);
-        glass.uniform("gain") = slab ? tune("slab_gain", 0.9f) : tune("window_gain", 1.04f);
+        // QWEA0/Liquid-Glass-Android Regular material: 1.4 vibrancy saturation + per-pixel
+        // adaptive luminance tint on glass slabs; whole-window backdrops keep their vivid blur.
+        glass.uniform("saturation") = slab ? tune("slab_sat", 1.4f) : tune("window_sat", 0.5f);
+        glass.uniform("adaptiveTint") = slab ? tune("adaptive_tint", 1.0f) : 0.0f;
+        glass.uniform("gain") = slab ? tune("slab_gain", 1.0f) : tune("window_gain", 1.04f);
         glass.uniform("lift") = slab ? tune("slab_lift", 0.0f) : tune("window_lift", 0.02f);
-        glass.uniform("edgeClear") = tune("edge_clear", 0.08f);
+        glass.uniform("edgeClear") = tune("edge_clear", 0.0f);
         paint.setShader(glass.makeShader());
         if (slab) {
             paint.setAntiAlias(true);
