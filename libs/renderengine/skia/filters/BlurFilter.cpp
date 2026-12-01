@@ -757,16 +757,19 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
                         ? input->makeShader(SkTileMode::kMirror, SkTileMode::kMirror,
                                             linearSampling, inputMatrix)
                         : blurShader;
-        glass.uniform("clarity") = tune("clarity", 0.0f);
+        const bool clearSlab = slab && blurRadius <= 20;
+        glass.uniform("clarity") = clearSlab ? tune("clear_clarity", 0.88f) : tune("clarity", 0.0f);
         glass.uniform("bounds") = SkV4{rect.fLeft, rect.fTop, rect.fRight, rect.fBottom};
         setLensUniforms(glass, glassLens(effectRegion, material, mLiquidGlass));
-        // QWEA0/Liquid-Glass-Android Regular material: 1.4 vibrancy saturation + per-pixel
-        // adaptive luminance tint on glass slabs; whole-window backdrops keep their vivid blur.
+        // QWEA0/Liquid-Glass-Android: Clear material (light blur <= 20px, e.g. water back arrow
+        // & Now Bar) refracts crisp originalInput with zero milky wash; Regular slabs use 1.4
+        // vibrancy saturation + per-pixel adaptive luminance tint.
         glass.uniform("saturation") = slab ? tune("slab_sat", 1.4f) : tune("window_sat", 0.5f);
-        glass.uniform("adaptiveTint") = slab ? tune("adaptive_tint", 1.0f) : 0.0f;
+        glass.uniform("adaptiveTint") =
+                (slab && !clearSlab) ? tune("adaptive_tint", 1.0f) : 0.0f;
         glass.uniform("gain") = slab ? tune("slab_gain", 1.0f) : tune("window_gain", 1.04f);
         glass.uniform("lift") = slab ? tune("slab_lift", 0.0f) : tune("window_lift", 0.02f);
-        glass.uniform("edgeClear") = tune("edge_clear", 0.35f);
+        glass.uniform("edgeClear") = clearSlab ? 1.0f : tune("edge_clear", 0.35f);
         paint.setShader(glass.makeShader());
         if (slab) {
             paint.setAntiAlias(true);
