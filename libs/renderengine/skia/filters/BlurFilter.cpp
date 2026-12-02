@@ -495,15 +495,16 @@ static GlassLens glassLens(const SkRRect& region, int32_t material, bool liquidG
     const float minDim = std::min(rect.width(), rect.height());
     if (minDim < 2.0f) return lens;
 
-    // QWEA0/Liquid-Glass-Android adaptive lens scaling: keep inward refraction tight along
-    // the glass lip (<= 0.16 * minDim) so opposing bevels never fold or smear across pills.
-    const float bevelWidth = std::max(tune("bevel", 40.0f), 2.0f);
-    const float refractionHeight = std::max(tune("refract", 22.0f), 0.0f) * refractionScale();
-    const float refractCap = 0.16f * minDim;
-
+    // Monotonic quadratic bevel lens (falloff = 0 -> slope = (1-t)^2, |slope'(0)| = 2):
+    // capping refract <= 0.40 * bevel guarantees 1 - 2*(refract/bevel) >= +0.20 > 0 everywhere,
+    // so text behind small clear bubbles (water back arrow, Now Bar) curves smoothly like real
+    // convex glass and NEVER folds backwards or flips letters upside-down.
+    const float bevelWidth = std::max(tune("bevel", 38.0f), 2.0f);
     lens.bevel = std::max(std::min(bevelWidth, minDim * 0.30f), 2.0f);
+    const float refractionHeight = std::max(tune("refract", 15.0f), 0.0f) * refractionScale();
+    const float refractCap = 0.40f * lens.bevel;
     lens.refract = std::min(refractionHeight, refractCap);
-    lens.falloff = std::max(tune("falloff", 2.0f), 0.0f);
+    lens.falloff = std::max(tune("falloff", 0.0f), 0.0f);
     lens.refractDir = tune("refract_dir", -1.0f) >= 0.0f ? 1.0f : -1.0f;
     lens.dispersion = std::clamp(tune("dispersion", 0.12f), 0.0f, 0.9f);
     lens.rimBandMax = std::max(std::min(tune("rim_band", 6.0f), minDim * 0.08f), 2.0f);
