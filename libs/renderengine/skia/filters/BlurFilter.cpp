@@ -748,16 +748,24 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
         const bool slab = !effectRegion.isRect();
         const SkRect& rect = effectRegion.rect();
         SkRuntimeShaderBuilder glass(mLiquidGlassEffect);
-        glass.child("blurredInput") = blurShader;
+        const auto clampedBlurShader = blurredImage->makeShader(
+                SkTileMode::kClamp, SkTileMode::kClamp, linearSampling, &blurMatrix);
+        glass.child("blurredInput") = clampedBlurShader;
         SkMatrix inputMatrix;
         if (!canvas->getTotalMatrix().invert(&inputMatrix)) {
             ALOGE("matrix was unable to be inverted");
         }
+        if (zoomScale != 1.0f) {
+            inputMatrix.preTranslate(
+                    blurRect.width() * (1 - zoomScale) / 2.0f,
+                    blurRect.height() * (1 - zoomScale) / 2.0f);
+            inputMatrix.preScale(zoomScale, zoomScale);
+        }
         glass.child("originalInput") =
                 input != nullptr
-                        ? input->makeShader(SkTileMode::kMirror, SkTileMode::kMirror,
+                        ? input->makeShader(SkTileMode::kClamp, SkTileMode::kClamp,
                                             linearSampling, inputMatrix)
-                        : blurShader;
+                        : clampedBlurShader;
         const bool clearSlab = slab && blurRadius <= 20;
         glass.uniform("clarity") = clearSlab ? tune("clear_clarity", 0.88f) : tune("clarity", 0.0f);
         glass.uniform("bounds") = SkV4{rect.fLeft, rect.fTop, rect.fRight, rect.fBottom};
@@ -770,7 +778,8 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
                 (slab && !clearSlab) ? tune("adaptive_tint", 1.0f) : 0.0f;
         glass.uniform("gain") = slab ? tune("slab_gain", 1.0f) : tune("window_gain", 1.04f);
         glass.uniform("lift") = slab ? tune("slab_lift", 0.0f) : tune("window_lift", 0.02f);
-        glass.uniform("edgeClear") = clearSlab ? 1.0f : tune("edge_clear", 0.35f);
+        glass.uniform("edgeClear") =
+                clearSlab ? 1.0f : (slab ? tune("edge_clear", 0.20f) : 0.0f);
         paint.setShader(glass.makeShader());
         if (slab) {
             paint.setAntiAlias(true);
