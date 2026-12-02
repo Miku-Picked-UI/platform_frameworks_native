@@ -65,6 +65,11 @@ public:
 
     float getMaxCrossFadeRadius() const;
 
+    // True if drawBlurRegion will sample the unblurred `input` snapshot directly while
+    // drawing into the destination surface (requiring an offscreen/copied snapshot so the
+    // GPU never reads and writes the same framebuffer texture simultaneously).
+    bool needsOriginalInput(uint32_t blurRadius, int32_t material, bool isRect) const;
+
     // How far beyond the region its glass rim refracts from, in the region coordinates, so
     // the blurred backdrop can be made to cover it. 0 for glass that does not refract.
     float lensReach(const SkRRect& region, int32_t material) const;

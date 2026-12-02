@@ -877,7 +877,12 @@ void SkiaRenderEngine::drawLayersInternal(
                 requiresCompositionLayer = true;
             }
             for (const auto& region : layer.blurRegions) {
-                if (regionBlurRadius(layer, region) < mBlurFilter->getMaxCrossFadeRadius()) {
+                if (region.blurRadius == 0) continue;
+                const uint32_t radius = regionBlurRadius(layer, region);
+                const bool isRect = region.cornerRadiusTL == 0.0f &&
+                        region.cornerRadiusTR == 0.0f && region.cornerRadiusBL == 0.0f &&
+                        region.cornerRadiusBR == 0.0f;
+                if (mBlurFilter->needsOriginalInput(radius, region.material, isRect)) {
                     requiresCompositionLayer = true;
                 }
             }
@@ -997,8 +1002,12 @@ void SkiaRenderEngine::drawLayersInternal(
                         requiresCrossFadeWithBlurInput = true;
                     }
                     for (const auto& region : layer.blurRegions) {
-                        if (regionBlurRadius(layer, region) <
-                            mBlurFilter->getMaxCrossFadeRadius()) {
+                        if (region.blurRadius == 0) continue;
+                        const uint32_t radius = regionBlurRadius(layer, region);
+                        const bool isRect = region.cornerRadiusTL == 0.0f &&
+                                region.cornerRadiusTR == 0.0f && region.cornerRadiusBL == 0.0f &&
+                                region.cornerRadiusBR == 0.0f;
+                        if (mBlurFilter->needsOriginalInput(radius, region.material, isRect)) {
                             requiresCrossFadeWithBlurInput = true;
                         }
                     }

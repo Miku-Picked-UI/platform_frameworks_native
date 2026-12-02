@@ -679,6 +679,17 @@ float BlurFilter::getMaxCrossFadeRadius() const {
     return mMaxCrossFadeRadius;
 }
 
+bool BlurFilter::needsOriginalInput(uint32_t blurRadius, int32_t material, bool isRect) const {
+    if (blurRadius < mMaxCrossFadeRadius) {
+        return true;
+    }
+    if (mLiquidGlass && !cosGlassStyle() && material == 0 &&
+        (!isRect || blurRadius >= mMaxCrossFadeRadius)) {
+        return true;
+    }
+    return false;
+}
+
 void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
                                 const uint32_t blurRadius, const float zoomScale,
                                 const float blurAlpha,
