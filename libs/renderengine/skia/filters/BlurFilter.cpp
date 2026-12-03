@@ -506,7 +506,7 @@ static GlassLens glassLens(const SkRRect& region, int32_t material, bool liquidG
     lens.refract = std::min(refractionHeight, refractCap);
     lens.falloff = std::max(tune("falloff", 0.0f), 0.0f);
     lens.refractDir = tune("refract_dir", -1.0f) >= 0.0f ? 1.0f : -1.0f;
-    lens.dispersion = std::clamp(tune("dispersion", 0.12f), 0.0f, 0.9f);
+    lens.dispersion = std::clamp(tune("dispersion", 0.04f), 0.0f, 0.9f);
     lens.rimBandMax = std::max(std::min(tune("rim_band", 6.0f), minDim * 0.08f), 2.0f);
     lens.specStrength = std::max(tune("spec", 1.15f), 0.0f);
     lens.lightX = tune("light_x", 0.866f);
