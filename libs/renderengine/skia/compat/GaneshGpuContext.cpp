@@ -84,7 +84,7 @@ sk_sp<SkSurface> GaneshGpuContext::createRenderTarget(SkImageInfo imageInfo) {
     constexpr int kSampleCount = 1; // enable AA
     constexpr SkSurfaceProps* kProps = nullptr;
     constexpr bool kMipmapped = false;
-    return SkSurfaces::RenderTarget(mGrContext.get(), skgpu::Budgeted::kNo, imageInfo, kSampleCount,
+    return SkSurfaces::RenderTarget(mGrContext.get(), skgpu::Budgeted::kYes, imageInfo, kSampleCount,
                                     kTopLeft_GrSurfaceOrigin, kProps, kMipmapped,
                                     mGrContext->supportsProtectedContent());
 }

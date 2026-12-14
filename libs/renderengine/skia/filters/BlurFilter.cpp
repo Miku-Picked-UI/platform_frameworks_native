@@ -697,6 +697,10 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
                                 sk_sp<SkImage> input, int32_t material) {
     SFTRACE_CALL();
 
+    if (!blurredImage) {
+        return;
+    }
+
     SkPaint paint;
     paint.setAlphaf(blurAlpha);
 
@@ -762,7 +766,7 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
         const auto clampedBlurShader = blurredImage->makeShader(
                 SkTileMode::kClamp, SkTileMode::kClamp, linearSampling, &blurMatrix);
         glass.child("blurredInput") = clampedBlurShader;
-        SkMatrix inputMatrix;
+        SkMatrix inputMatrix = SkMatrix::I();
         if (!canvas->getTotalMatrix().invert(&inputMatrix)) {
             ALOGE("matrix was unable to be inverted");
         }
@@ -809,7 +813,7 @@ void BlurFilter::drawBlurRegion(SkCanvas* canvas, const SkRRect& effectRegion,
 
         // For sampling Skia's API expects the inverse of what logically seems appropriate. In this
         // case you might expect the matrix to simply be the canvas matrix.
-        SkMatrix inputMatrix;
+        SkMatrix inputMatrix = SkMatrix::I();
         if (!canvas->getTotalMatrix().invert(&inputMatrix)) {
             ALOGE("matrix was unable to be inverted");
         }

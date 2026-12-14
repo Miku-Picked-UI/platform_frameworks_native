@@ -887,7 +887,10 @@ void SkiaRenderEngine::drawLayersInternal(
                 }
             }
             if (requiresCompositionLayer) {
-                activeSurface = dstSurface->makeSurface(dstSurface->imageInfo());
+                activeSurface = context->createRenderTarget(dstSurface->imageInfo());
+                if (!activeSurface) {
+                    activeSurface = dstSurface->makeSurface(dstSurface->imageInfo());
+                }
                 canvas = mCapture->tryOffscreenCapture(activeSurface.get(), &offscreenCaptureState);
                 blurCompositionLayer = &layer;
                 break;
@@ -1012,10 +1015,20 @@ void SkiaRenderEngine::drawLayersInternal(
                         }
                     }
                     if (requiresCrossFadeWithBlurInput) {
-                        // If we require cross fading with the blur input, we need to make sure we
-                        // make a copy of the surface to the image since we will be writing to the
-                        // surface while sampling the blurInput.
-                        blurInput = activeSurface->makeImageSnapshot();
+                        // Copy into a scratch render target before taking the snapshot so the GPU
+                        // never samples a volatile snapshot aliasing the wrapped AHB output buffer
+                        // while writing Liquid Glass regions back into it.
+                        sk_sp<SkSurface> snapshotSurface =
+                                context->createRenderTarget(activeSurface->imageInfo());
+                        if (snapshotSurface && snapshotSurface->getCanvas()) {
+                            SkPaint copyPaint;
+                            copyPaint.setBlendMode(SkBlendMode::kSrc);
+                            activeSurface->draw(snapshotSurface->getCanvas(), 0, 0,
+                                                SkSamplingOptions(), &copyPaint);
+                            blurInput = snapshotSurface->makeImageSnapshot();
+                        } else {
+                            blurInput = activeSurface->makeImageSnapshot();
+                        }
                     } else {
                         blurInput = activeSurface->makeTemporaryImage();
                     }
